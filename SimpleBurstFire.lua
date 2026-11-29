@@ -13,128 +13,125 @@ behaviour("SimpleBurstFire")
 --   selectorParameterName (string) : Name of the animator integer parameter that holds the selector lever position
 
 function SimpleBurstFire:Start()
-    self.weapon = self.gameObject.GetComponent(Weapon)
+    local weapon = self.gameObject.GetComponent(Weapon)
+    local dataContainer = self.gameObject.GetComponent(DataContainer)
+    if not weapon or not dataContainer then return end
+
+    self.weapon = weapon
     self.animator = self.gameObject.GetComponent(Animator)
-    self.dataContainer = self.gameObject.GetComponent(DataContainer)
+    self.modeIndex = dataContainer.GetBool("startNonBurst") and 1 or 0
+    self.nonBurstAuto = dataContainer.GetBool("nonBurstAuto")
+    self.nonResetting = dataContainer.GetBool("nonResetting")
 
-    self.modeIndex = self.dataContainer.GetBool("startNonBurst") and 1 or 0
-    self.nonBurstAuto = self.dataContainer.GetBool("nonBurstAuto")
-    self.nonResetting = self.dataContainer.GetBool("nonResetting")
+    self.burstCount = dataContainer.GetInt("burstCount")
+    self.botBurstCooldown = dataContainer.GetFloat("botBurstCooldown")
 
-    self.burstCount = self.dataContainer.GetInt("burstCount")
-    self.botBurstCooldown = self.dataContainer.GetFloat("botBurstCooldown")
-
-    self.switchCooldown = self.dataContainer.GetFloat("switchCooldown")
-    self.switchKeybind = self.dataContainer.GetString("switchKeybind")
+    self.switchCooldown = dataContainer.GetFloat("switchCooldown")
+    self.switchKeybind = dataContainer.GetString("switchKeybind"):lower()
 
     self.selectorValues = {}
-    for match in (self.dataContainer.GetString("selectorValues") .. " "):gmatch("(.-) ") do
+    for match in (dataContainer.GetString("selectorValues") .. " "):gmatch("(.-) ") do
         table.insert(self.selectorValues, tonumber(match))
     end
 
-    if self.animator ~= nil then
-        self.switchParameter = self.animator.StringToHash(self.dataContainer.GetString("switchParameterName"))
-        self.selectorParameter = self.animator.StringToHash(self.dataContainer.GetString("selectorParameterName"))
+    if self.animator then
+        self.switchParameter = Animator.StringToHash(dataContainer.GetString("switchParameterName"))
+        self.selectorParameter = Animator.StringToHash(dataContainer.GetString("selectorParameterName"))
     end
 
-    self.switchTimer = 0
+    self.switchEndTime = nil
     self.shotsFired = 0
-    self.botCooldownTimer = 0
+    self.botBurstEndTime = 0
     self.burstLocked = false
-    
-    if self.weapon ~= nil then
-        self.weapon.onSpawnProjectiles.AddListener(self, "OnFire")
+
+    self.weapon.onSpawnProjectiles.AddListener(self, "OnSpawnProjectiles")
+
+    self:ApplyMode()
+end
+
+function SimpleBurstFire:Update()
+    if not self.weapon then return end
+
+    if self.switchEndTime and Time.time >= self.switchEndTime then
+        self.switchEndTime = nil
+        self.weapon.UnlockWeapon()
+    end
+
+    if self.modeIndex == 0 then
+        self:UpdateBurst()
+    end
+
+    if not self.switchEndTime
+        and not self.weapon.isReloading
+        and self.weapon.user
+        and self.weapon.user.isPlayer
+        and Input.GetKeyDown(self.switchKeybind)
+    then
+        self:SwitchMode()
+    end
+end
+
+function SimpleBurstFire:OnEnable()
+    if not self.animator then return end
+    self.animator.SetInteger(self.selectorParameter, self.selectorValues[self.modeIndex + 1])
+end
+
+function SimpleBurstFire:UpdateBurst()
+    local triggerReleased = not self.weapon.isHoldingFire
+
+    if self.weapon.user and self.weapon.user.isBot then
+        if self.burstLocked and Time.time >= self.botBurstEndTime then
+            self:EndBurst()
+        end
+    elseif self.burstLocked and triggerReleased then
+        self:EndBurst()
+    end
+
+    if not self.nonResetting and triggerReleased then
+        self.shotsFired = 0
+    end
+end
+
+function SimpleBurstFire:EndBurst()
+    self.weapon.UnlockWeapon()
+    self.burstLocked = false
+    self.shotsFired = 0
+end
+
+function SimpleBurstFire:ApplyMode()
+    self.weapon.isAuto = self.modeIndex == 0 or self.nonBurstAuto
+
+    if self.animator then
+        self.animator.SetInteger(self.selectorParameter, self.selectorValues[self.modeIndex + 1])
+    end
+
+    self.shotsFired = 0
+    self.burstLocked = false
+    self.botBurstEndTime = 0
+end
+
+function SimpleBurstFire:SwitchMode()
+    self.modeIndex = 1 - self.modeIndex
+    self.switchEndTime = Time.time + self.switchCooldown
+    self.weapon.LockWeapon()
+
+    if self.animator then
+        self.animator.SetTrigger(self.switchParameter)
     end
 
     self:ApplyMode()
 end
 
-function SimpleBurstFire:OnFire()
+function SimpleBurstFire:OnSpawnProjectiles()
     if self.modeIndex ~= 0 then return end
 
     self.shotsFired = self.shotsFired + 1
     if self.shotsFired >= self.burstCount then
         self.weapon.LockWeapon()
         self.burstLocked = true
-        
-        if self.weapon.user ~= nil and self.weapon.user.isBot then
-            self.botCooldownTimer = self.botBurstCooldown
-        end
-    end
-end
 
-function SimpleBurstFire:ApplyMode()
-    self.weapon.isAuto = self.modeIndex == 0 and true or self.nonBurstAuto
-    
-    if self.animator ~= nil then
-        self.animator.SetInteger(self.selectorParameter, self.selectorValues[self.modeIndex + 1])
-    end
-    
-    self.shotsFired = 0
-    self.burstLocked = false
-    self.botCooldownTimer = 0
-end
-
-function SimpleBurstFire:SwitchMode()
-    self.modeIndex = 1 - self.modeIndex
-    self.switchTimer = self.switchCooldown
-    self.weapon.LockWeapon()
-    
-    if self.animator ~= nil then
-        self.animator.SetTrigger(self.switchParameter)
-    end
-    
-    self:ApplyMode()
-end
-
-function SimpleBurstFire:OnEnable()
-    if self.animator == nil then return end
-    self.animator.SetInteger(self.selectorParameter, self.selectorValues[self.modeIndex + 1])
-end
-
-function SimpleBurstFire:Update()
-    if self.weapon == nil then return end
-
-    if self.switchTimer > 0 then
-        self.switchTimer = self.switchTimer - Time.deltaTime
-
-        if self.switchTimer <= 0 then
-            self.weapon.UnlockWeapon()
-        end
-    end
-
-    if self.switchTimer <= 0
-        and not self.weapon.isReloading
-        and self.weapon.user ~= nil
-        and self.weapon.user.isPlayer
-        and Input.GetKeyDown(self.switchKeybind)
-    then
-        self:SwitchMode()
-    end
-
-    if self.modeIndex == 0 then
-        local triggerReleased = not self.weapon.isHoldingFire
-
-        if self.weapon.user ~= nil and self.weapon.user.isBot then
-            if self.burstLocked then
-                if self.botCooldownTimer > 0 then
-                    self.botCooldownTimer = self.botCooldownTimer - Time.deltaTime
-                else
-                    self.weapon.UnlockWeapon()
-                    self.burstLocked = false
-                    self.shotsFired = 0
-                end
-            end
-        else
-            if self.burstLocked and triggerReleased then
-                self.weapon.UnlockWeapon()
-                self.burstLocked = false
-                self.shotsFired = 0
-            end
-        end
-
-        if not self.nonResetting and triggerReleased then
-            self.shotsFired = 0
+        if self.weapon.user and self.weapon.user.isBot then
+            self.botBurstEndTime = Time.time + self.botBurstCooldown
         end
     end
 end
